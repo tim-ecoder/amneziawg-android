@@ -181,7 +181,8 @@ class TunnelListFragment : BaseFragment() {
      *
      * Как в AmneziaVPN: сверху имя текущей конфигурации с возможностью
      * переключиться, в центре кнопка, под ней статистика и ссылка на настройки.
-     * Строки списка остаются только когда туннелей больше одного.
+     * Строки списка видны при любом непустом списке: удалить туннель можно
+     * только из них, и при скрытых строках последний туннель было не удалить.
      */
     private fun wireConnectButton() {
         val b = binding ?: return
@@ -232,13 +233,20 @@ class TunnelListFragment : BaseFragment() {
                     if (!buttonBusy) {
                         val all = runCatching { Application.getTunnelManager().getTunnels() }.getOrNull()
                         val running = all?.firstOrNull { it.state == Tunnel.State.UP }
-                        if (running != null && running.name != buttonTunnel?.name)
+                        // Привязанный туннель могли удалить. Раньше кнопка так и
+                        // оставалась на нём: показывала удалённое имя, а нажатие
+                        // и "Configuration" читали уже несуществующий конфиг.
+                        // Оставшийся туннель при этом был не виден до перезапуска.
+                        val bound = buttonTunnel?.takeIf { b -> all?.any { it === b } ?: true }
+                        if (running != null && running !== bound)
                             bindButtonTo(running)
                         // Первый туннель мог появиться уже после построения
                         // экрана -- импортом или созданием. Тогда привязываемся
                         // здесь, а не ждём следующего запуска приложения.
-                        else if (buttonTunnel == null && !all.isNullOrEmpty())
+                        else if (bound == null && !all.isNullOrEmpty())
                             bindButtonTo(all[0])
+                        else if (bound == null && buttonTunnel != null)
+                            unbindButton()
                     }
                     val tunnel = buttonTunnel
                     if (tunnel != null) {
@@ -361,6 +369,20 @@ class TunnelListFragment : BaseFragment() {
                 }
                 toggleFromButton(tunnel, up) { refresh() }
             }
+        }
+    }
+
+    /** Последний туннель удалён: кнопке больше не к чему быть привязанной. */
+    private fun unbindButton() {
+        connectButtonCallback?.let { cb -> connectButtonTunnel?.removeOnPropertyChangedCallback(cb) }
+        connectButtonCallback = null
+        connectButtonTunnel = null
+        buttonTunnel = null
+        binding?.apply {
+            tunnelSelector.text = ""
+            tunnelStats.text = ""
+            connectButton.state = ConnectButton.State.DISCONNECTED
+            connectButton.setOnClickListener(null)
         }
     }
 

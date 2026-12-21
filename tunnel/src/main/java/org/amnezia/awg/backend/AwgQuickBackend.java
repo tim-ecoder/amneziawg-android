@@ -302,9 +302,25 @@ public final class AwgQuickBackend implements Backend {
     private void setStateInternal(final Tunnel tunnel, @Nullable final Config config, final State state) throws Exception {
         Log.i(TAG, "Bringing tunnel " + tunnel.getName() + ' ' + state);
 
-        Objects.requireNonNull(config, "Trying to set state up with a null config");
+        // Конфиг нужен только для up. Удаление и переименование неподнятого
+        // туннеля зовут down с config == null (в runningConfigs его нет), и
+        // проверка на null для всех состояний роняла их NPE: туннель
+        // возвращался в список, а старые профили было не удалить.
+        if (state == State.UP)
+            Objects.requireNonNull(config, "Trying to set state up with a null config");
 
         final String name = tunnel.getName();
+        // Оболочка VpnService и слежение общие для всех туннелей. Down чужого,
+        // неподнятого туннеля (удаление старого профиля при включённом рабочем)
+        // не должен их трогать, иначе рвётся связь у рабочего.
+        final Set<String> running = getRunningTunnelNames();
+        final boolean thisUp = runningConfigs.containsKey(tunnel) || running.contains(name);
+        boolean otherUp = false;
+        for (final String n : running)
+            otherUp |= !n.equals(name);
+        for (final Tunnel t : runningConfigs.keySet())
+            otherUp |= !t.getName().equals(name);
+        final boolean ownsShared = thisUp || !otherUp;
         if (state == State.UP && android.net.VpnService.prepare(context) != null)
             throw new BackendException(Reason.VPN_NOT_AUTHORIZED);
         try {
@@ -324,7 +340,8 @@ public final class AwgQuickBackend implements Backend {
                 }
             } else {
                 // Сначала оболочка: с ней уходят tunN, его таблица и правила по uid.
-                stopVpn();
+                if (ownsShared)
+                    stopVpn();
                 service.setState(name, false);
             }
         } catch (final BackendException e) {
@@ -356,9 +373,11 @@ public final class AwgQuickBackend implements Backend {
             currentTunnel = tunnel;
             launchStatusJob();
         } else {
-            stopStatusJob();
             runningConfigs.remove(tunnel);
-            currentTunnel = null;
+            if (ownsShared) {
+                stopStatusJob();
+                currentTunnel = null;
+            }
         }
 
         tunnel.onStateChange(state);
